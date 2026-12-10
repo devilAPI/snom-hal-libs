@@ -43,6 +43,19 @@ install -m 755 libhalaudio.so libamxr.so /lib/
 The loader resolves `NEEDED libhalaudio.so` / `libamxr.so` by name, so no
 symlink or versioned name is needed.
 
+## On-target test
+
+`tests/halplay.c` writes a 16 kHz 440 Hz tone through the library and was
+used on the 6.18 QEMU boot to verify the raw-ALSA path:
+
+```sh
+X=$HOME/.cache/snom-musl/arm-linux-musleabi-cross/bin/arm-linux-musleabi \
+  tests/build-halplay.sh
+# copy ./halplay to the phone and run it
+```
+
+Result on 6.18.67 + snom-audio: `halAudioWrite rc=3200` and exit code 0.
+
 ## What works and what does not
 
 - **Works:** the `halAudio*` API (power, rate, read/write, query, gain),
