@@ -1,0 +1,3 @@
+*.so
+tests/test_amxr
+tests/test_abi
