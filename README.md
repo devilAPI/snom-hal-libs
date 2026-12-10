@@ -99,7 +99,8 @@ Result on 6.18.67 + `snom-audio`, with the D375 and the D785 device trees:
 Pushing to `master` runs `.github/workflows/build-release.yml`. It builds and
 tests the libraries on the host, cross-builds the ARM shared objects, checks
 the glibc symbol versions, and publishes a GitHub release tagged `dev-N`
-where `N` is one higher than the previous `dev-*` tag.
+where `N` is one higher than the previous `dev-*` tag. The first release is
+`dev-1`; a follow-up push produces `dev-2`, and so on.
 
 ## What works and what does not
 
