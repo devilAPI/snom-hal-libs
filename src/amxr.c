@@ -10,10 +10,12 @@
  * accepted as inert graph nodes so media_daemon can still initialise.
  */
 #define _GNU_SOURCE
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "snom_hal_abi.h"
 
@@ -41,6 +43,7 @@ struct amxr_conn {
 
 struct amxr_client {
 	int magic;
+	int fd;
 };
 
 static pthread_mutex_t amxr_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -54,14 +57,15 @@ static int next_handle = 1;
 
 static struct amxr_client *get_client(int fd)
 {
-	struct amxr_client *c;
+	int i;
 
-	if (fd < 1 || fd > AMXR_MAX_CLIENTS)
-		return NULL;
-	c = clients[fd - 1];
-	if (!c || c->magic != AMXR_MAGIC)
-		return NULL;
-	return c;
+	for (i = 0; i < AMXR_MAX_CLIENTS; i++) {
+		struct amxr_client *c = clients[i];
+
+		if (c && c->magic == AMXR_MAGIC && c->fd == fd)
+			return c;
+	}
+	return NULL;
 }
 
 static int guess_rate(const char *name)
@@ -115,10 +119,18 @@ int amxrAllocateClient(void)
 	struct amxr_client *c;
 	int i;
 
+	int fd;
+
 	c = calloc(1, sizeof(*c));
 	if (!c)
 		return -1;
+	fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		free(c);
+		return -1;
+	}
 	c->magic = AMXR_MAGIC;
+	c->fd = fd;
 	pthread_mutex_lock(&amxr_lock);
 	for (i = 0; i < AMXR_MAX_CLIENTS; i++) {
 		if (!clients[i]) {
@@ -128,10 +140,11 @@ int amxrAllocateClient(void)
 	}
 	pthread_mutex_unlock(&amxr_lock);
 	if (i == AMXR_MAX_CLIENTS) {
+		close(fd);
 		free(c);
 		return -1;
 	}
-	return i + 1;
+	return fd;
 }
 
 int amxrFreeClient(int fd)
@@ -142,7 +155,14 @@ int amxrFreeClient(int fd)
 		return -1;
 	pthread_mutex_lock(&amxr_lock);
 	c->magic = 0;
-	clients[fd - 1] = NULL;
+	{
+		int i;
+
+		for (i = 0; i < AMXR_MAX_CLIENTS; i++)
+			if (clients[i] == c)
+				clients[i] = NULL;
+	}
+	close(c->fd);
 	free(c);
 	pthread_mutex_unlock(&amxr_lock);
 	return 0;

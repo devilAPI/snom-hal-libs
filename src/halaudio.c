@@ -32,6 +32,7 @@
 
 struct hal_client {
 	int magic;
+	int fd;
 	int rate;
 	int power;
 	int superuser;
@@ -180,14 +181,15 @@ static ssize_t pcm_write_all(int fd, const void *buf, size_t len)
 
 static struct hal_client *get_client(int fd)
 {
-	struct hal_client *c;
+	int i;
 
-	if (fd < 1 || fd > HAL_MAX_CLIENTS)
-		return NULL;
-	c = hal_clients[fd - 1];
-	if (!c || c->magic != HAL_MAGIC)
-		return NULL;
-	return c;
+	for (i = 0; i < HAL_MAX_CLIENTS; i++) {
+		struct hal_client *c = hal_clients[i];
+
+		if (c && c->magic == HAL_MAGIC && c->fd == fd)
+			return c;
+	}
+	return NULL;
 }
 
 static int gain_apply(struct hal_client *c, int cid, int16_t *s, size_t n)
@@ -212,10 +214,18 @@ int halAudioAllocateClient(void)
 	struct hal_client *c;
 	int i;
 
+	int fd;
+
 	c = calloc(1, sizeof(*c));
 	if (!c)
 		return -1;
+	fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		free(c);
+		return -1;
+	}
 	c->magic = HAL_MAGIC;
+	c->fd = fd;
 	c->rate = pcm_rate;
 	c->power = 2;
 	c->gain_q16[0] = c->gain_q16[1] = c->gain_q16[2] = 65536;
@@ -229,10 +239,11 @@ int halAudioAllocateClient(void)
 	}
 	pthread_mutex_unlock(&hal_lock);
 	if (i == HAL_MAX_CLIENTS) {
+		close(fd);
 		free(c);
 		return -1;
 	}
-	return i + 1;
+	return fd;
 }
 
 int halAudioFreeClient(int fd)
@@ -241,8 +252,13 @@ int halAudioFreeClient(int fd)
 
 	pthread_mutex_lock(&hal_lock);
 	if (c) {
+		int i;
+
 		c->magic = 0;
-		hal_clients[fd - 1] = NULL;
+		for (i = 0; i < HAL_MAX_CLIENTS; i++)
+			if (hal_clients[i] == c)
+				hal_clients[i] = NULL;
+		close(c->fd);
 		free(c);
 	}
 	close_pcm();
