@@ -11,7 +11,7 @@
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
-#include <pthread.h>
+#include "snom_lock.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,7 +46,6 @@ struct amxr_client {
 	int fd;
 };
 
-static pthread_mutex_t amxr_lock = PTHREAD_MUTEX_INITIALIZER;
 #define AMXR_MAX_CLIENTS 16
 
 static struct amxr_port *ports;
@@ -131,14 +130,14 @@ int amxrAllocateClient(void)
 	}
 	c->magic = AMXR_MAGIC;
 	c->fd = fd;
-	pthread_mutex_lock(&amxr_lock);
+	snom_lock_acquire();
 	for (i = 0; i < AMXR_MAX_CLIENTS; i++) {
 		if (!clients[i]) {
 			clients[i] = c;
 			break;
 		}
 	}
-	pthread_mutex_unlock(&amxr_lock);
+	snom_lock_release();
 	if (i == AMXR_MAX_CLIENTS) {
 		close(fd);
 		free(c);
@@ -153,7 +152,7 @@ int amxrFreeClient(int fd)
 
 	if (!c)
 		return -1;
-	pthread_mutex_lock(&amxr_lock);
+	snom_lock_acquire();
 	c->magic = 0;
 	{
 		int i;
@@ -164,7 +163,7 @@ int amxrFreeClient(int fd)
 	}
 	close(c->fd);
 	free(c);
-	pthread_mutex_unlock(&amxr_lock);
+	snom_lock_release();
 	return 0;
 }
 
@@ -174,11 +173,11 @@ int amxrQueryPortByName(int fd, const char *name, int *out)
 
 	if (!get_client(fd) || !name || !out)
 		return -1;
-	pthread_mutex_lock(&amxr_lock);
+	snom_lock_acquire();
 	p = find_port(name);
 	if (!p)
 		p = create_port(name);
-	pthread_mutex_unlock(&amxr_lock);
+	snom_lock_release();
 	if (!p)
 		return -1;
 	*out = p->handle;
@@ -192,22 +191,22 @@ int amxrConnect(int fd, int src, int dst, unsigned int desc)
 
 	if (!get_client(fd))
 		return -1;
-	pthread_mutex_lock(&amxr_lock);
+	snom_lock_acquire();
 	s = find_port_by_handle(src);
 	d = find_port_by_handle(dst);
 	if (!s || !d) {
-		pthread_mutex_unlock(&amxr_lock);
+		snom_lock_release();
 		return -1;
 	}
 	for (c = conns; c; c = c->next) {
 		if (c->src == s && c->dst == d && c->desc == desc) {
-			pthread_mutex_unlock(&amxr_lock);
+			snom_lock_release();
 			return 0;
 		}
 	}
 	c = calloc(1, sizeof(*c));
 	if (!c) {
-		pthread_mutex_unlock(&amxr_lock);
+		snom_lock_release();
 		return -1;
 	}
 	c->src = s;
@@ -218,7 +217,7 @@ int amxrConnect(int fd, int src, int dst, unsigned int desc)
 	d->refs++;
 	c->next = conns;
 	conns = c;
-	pthread_mutex_unlock(&amxr_lock);
+	snom_lock_release();
 	return 0;
 }
 
@@ -228,7 +227,7 @@ int amxrDisconnect(int fd, int src, int dst)
 
 	if (!get_client(fd))
 		return -1;
-	pthread_mutex_lock(&amxr_lock);
+	snom_lock_acquire();
 	for (pp = &conns; *pp; pp = &(*pp)->next) {
 		struct amxr_conn *c = *pp;
 
@@ -237,11 +236,11 @@ int amxrDisconnect(int fd, int src, int dst)
 			c->src->refs--;
 			c->dst->refs--;
 			free(c);
-			pthread_mutex_unlock(&amxr_lock);
+			snom_lock_release();
 			return 0;
 		}
 	}
-	pthread_mutex_unlock(&amxr_lock);
+	snom_lock_release();
 	return -1;
 }
 
@@ -251,16 +250,16 @@ int amxrSetCnxLoss(int fd, int src, int dst, unsigned int desc, unsigned int los
 
 	if (!get_client(fd) || loss >= 64)
 		return -1;
-	pthread_mutex_lock(&amxr_lock);
+	snom_lock_acquire();
 	for (c = conns; c; c = c->next) {
 		if (c->src->handle == src &&
 		    c->dst->handle == dst && c->desc == desc) {
 			c->loss = loss;
-			pthread_mutex_unlock(&amxr_lock);
+			snom_lock_release();
 			return 0;
 		}
 	}
-	pthread_mutex_unlock(&amxr_lock);
+	snom_lock_release();
 	return -1;
 }
 
@@ -270,16 +269,16 @@ int amxrGetCnxLoss(int fd, int src, int dst, unsigned int desc, unsigned int *lo
 
 	if (!get_client(fd) || !loss)
 		return -1;
-	pthread_mutex_lock(&amxr_lock);
+	snom_lock_acquire();
 	for (c = conns; c; c = c->next) {
 		if (c->src->handle == src &&
 		    c->dst->handle == dst && c->desc == desc) {
 			*loss = c->loss;
-			pthread_mutex_unlock(&amxr_lock);
+			snom_lock_release();
 			return 0;
 		}
 	}
-	pthread_mutex_unlock(&amxr_lock);
+	snom_lock_release();
 	return -1;
 }
 
@@ -289,7 +288,7 @@ int amxrGetPortInfo(int fd, int port, void *info)
 
 	if (!get_client(fd) || !info)
 		return -1;
-	pthread_mutex_lock(&amxr_lock);
+	snom_lock_acquire();
 	p = find_port_by_handle(port);
 	if (p) {
 		memset(info, 0, AMXR_PORT_INFO_SIZE);
@@ -299,7 +298,7 @@ int amxrGetPortInfo(int fd, int port, void *info)
 		((int *)info)[10] = p->channels;
 		((int *)info)[11] = p->frame;
 	}
-	pthread_mutex_unlock(&amxr_lock);
+	snom_lock_release();
 	return p ? 0 : -1;
 }
 
@@ -311,7 +310,7 @@ int amxrGetInfo(int fd, void *info)
 
 	if (!get_client(fd) || !info)
 		return -1;
-	pthread_mutex_lock(&amxr_lock);
+	snom_lock_acquire();
 	for (p = ports; p; p = p->next)
 		nports++;
 	for (c = conns; c; c = c->next)
@@ -319,7 +318,7 @@ int amxrGetInfo(int fd, void *info)
 	memset(info, 0, AMXR_INFO_SIZE);
 	((int *)info)[0] = nports;
 	((int *)info)[1] = nconns;
-	pthread_mutex_unlock(&amxr_lock);
+	snom_lock_release();
 	return 0;
 }
 
@@ -330,7 +329,7 @@ static int cnx_list(int fd, int port, int by_src, void *buf, int len)
 
 	if (!get_client(fd) || !buf || len < 4)
 		return -1;
-	pthread_mutex_lock(&amxr_lock);
+	snom_lock_acquire();
 	for (c = conns; c && n * 4 + 4 <= len; c = c->next) {
 		struct amxr_port *match = by_src ? c->src : c->dst;
 		struct amxr_port *other = by_src ? c->dst : c->src;
@@ -339,7 +338,7 @@ static int cnx_list(int fd, int port, int by_src, void *buf, int len)
 			((int *)buf)[n++] = other->handle;
 		}
 	}
-	pthread_mutex_unlock(&amxr_lock);
+	snom_lock_release();
 	return n;
 }
 

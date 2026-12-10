@@ -1,8 +1,14 @@
 CC      ?= cc
 CFLAGS  ?= -O2 -g -Wall -Wextra -fPIC
+TARGET := $(shell $(CC) -dumpmachine 2>/dev/null)
+ifneq (,$(findstring arm,$(TARGET)))
+# glibc 2.34+ on 32-bit ARM redirects ioctl() to __ioctl_time64.  The phones
+# have 32-bit time_t and glibc 2.19, so ask for the old ABI explicitly.
+CPPFLAGS += -D_TIME_BITS=32 -D_FILE_OFFSET_BITS=32
+endif
 CPPFLAGS += -Iinclude
 LDFLAGS ?=
-LDLIBS  ?= -pthread
+LDLIBS  ?=
 
 all: libhalaudio.so libamxr.so
 

@@ -15,7 +15,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
-#include <pthread.h>
+#include "snom_lock.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,7 +42,6 @@ struct hal_client {
 
 #define HAL_MAX_CLIENTS 16
 
-static pthread_mutex_t hal_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct hal_client *hal_clients[HAL_MAX_CLIENTS];
 static int play_fd = -1;
 static int cap_fd = -1;
@@ -355,14 +354,14 @@ int halAudioAllocateClient(void)
 	c->power = 2;
 	c->gain_q16[0] = c->gain_q16[1] = c->gain_q16[2] = 65536;
 
-	pthread_mutex_lock(&hal_lock);
+	snom_lock_acquire();
 	for (i = 0; i < HAL_MAX_CLIENTS; i++) {
 		if (!hal_clients[i]) {
 			hal_clients[i] = c;
 			break;
 		}
 	}
-	pthread_mutex_unlock(&hal_lock);
+	snom_lock_release();
 	if (i == HAL_MAX_CLIENTS) {
 		close(fd);
 		free(c);
@@ -375,7 +374,7 @@ int halAudioFreeClient(int fd)
 {
 	struct hal_client *c = get_client(fd);
 
-	pthread_mutex_lock(&hal_lock);
+	snom_lock_acquire();
 	if (c) {
 		int i;
 
@@ -387,7 +386,7 @@ int halAudioFreeClient(int fd)
 		free(c);
 	}
 	close_pcm();
-	pthread_mutex_unlock(&hal_lock);
+	snom_lock_release();
 	return 0;
 }
 
@@ -453,11 +452,11 @@ int halAudioSetFreq(int fd, int cid, int hz)
 	if (!c || hz <= 0)
 		return -1;
 	(void)cid;
-	pthread_mutex_lock(&hal_lock);
+	snom_lock_acquire();
 	close_pcm();
 	pcm_rate = hz;
 	c->rate = hz;
-	pthread_mutex_unlock(&hal_lock);
+	snom_lock_release();
 	return 0;
 }
 
