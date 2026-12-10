@@ -73,7 +73,8 @@ static void params_any(struct snd_pcm_hw_params *p)
 	}
 }
 
-static void params_fixed(struct snd_pcm_hw_params *p, unsigned int rate)
+static void params_fixed(struct snd_pcm_hw_params *p, unsigned int rate,
+			unsigned int channels)
 {
 	memset(&HS_MASK(*p, SNDRV_PCM_HW_PARAM_ACCESS), 0,
 	       sizeof(HS_MASK(*p, SNDRV_PCM_HW_PARAM_ACCESS)));
@@ -95,8 +96,8 @@ static void params_fixed(struct snd_pcm_hw_params *p, unsigned int rate)
 	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_RATE).integer = 1;
 	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_RATE).empty = 0;
 
-	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_CHANNELS).min = 1;
-	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_CHANNELS).max = 1;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_CHANNELS).min = channels;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_CHANNELS).max = channels;
 	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_CHANNELS).integer = 1;
 	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_CHANNELS).empty = 0;
 
@@ -111,7 +112,7 @@ static void params_fixed(struct snd_pcm_hw_params *p, unsigned int rate)
 	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_BUFFER_TIME).empty = 0;
 }
 
-static int hal_pcm_config(int fd, unsigned int rate)
+static int hal_pcm_config(int fd, unsigned int rate, unsigned int channels)
 {
 	struct snd_pcm_hw_params p;
 	struct snd_pcm_sw_params sw;
@@ -121,7 +122,7 @@ static int hal_pcm_config(int fd, unsigned int rate)
 	ret = ioctl(fd, SNDRV_PCM_IOCTL_HW_REFINE, &p);
 	if (ret < 0)
 		return -1;
-	params_fixed(&p, rate);
+	params_fixed(&p, rate, channels);
 
 	ret = ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &p);
 	if (ret < 0)
@@ -140,26 +141,114 @@ static int hal_pcm_config(int fd, unsigned int rate)
 	return 0;
 }
 
+static int contains_ci(const char *haystack, const char *needle)
+{
+	while (*haystack) {
+		const char *h = haystack;
+		const char *n = needle;
+
+		while (*h && *n) {
+			char c = *h;
+
+			if (c >= 'A' && c <= 'Z')
+				c += 'a' - 'A';
+			if (c != *n)
+				break;
+			h++;
+			n++;
+		}
+		if (!*n)
+			return 1;
+		haystack++;
+	}
+	return 0;
+}
+
+/*
+ * On the D375/D385/D785 the APM codec is the first card, but do not depend on
+ * that: look the card up by name.  Other phones (for example the D815) expose
+ * a plain ALSA card, which the index fallback below still finds.
+ */
+static int find_snom_card(void)
+{
+	char line[256];
+	FILE *f;
+	int idx = -1;
+
+	f = fopen("/proc/asound/cards", "r");
+	if (!f)
+		return -1;
+	while (fgets(line, sizeof(line), f)) {
+		const char *p = line;
+
+		if (!contains_ci(line, "snom"))
+			continue;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (*p < '0' || *p > '9')
+			continue;
+		idx = 0;
+		while (*p >= '0' && *p <= '9')
+			idx = idx * 10 + (*p++ - '0');
+		break;
+	}
+	fclose(f);
+	return idx;
+}
+
+struct pcm_cfg {
+	unsigned int rate;
+	unsigned int channels;
+};
+
+/* Ordered fallbacks for phones whose ALSA card has no 16 kHz mono PCM. */
+static const struct pcm_cfg pcm_fallbacks[] = {
+	{ 16000, 1 }, { 16000, 2 },
+	{ 8000, 1 },  { 8000, 2 },
+	{ 48000, 2 }, { 48000, 1 },
+	{ 44100, 2 }, { 32000, 2 },
+};
+
 static int open_pcm(int capture)
 {
+	struct pcm_cfg cfg[ARRAY_SIZE(pcm_fallbacks) + 2];
+	int order[9];
 	char path[64];
-	int fd = -1;
-	int i;
+	int ncfg = 0, ncard = 0;
+	int snom = find_snom_card();
+	unsigned int i;
+	int c, k;
 
-	for (i = 0; i < 8; i++) {
+	cfg[ncfg].rate = (unsigned int)pcm_rate;
+	cfg[ncfg++].channels = 1;
+	cfg[ncfg].rate = (unsigned int)pcm_rate;
+	cfg[ncfg++].channels = 2;
+	for (i = 0; i < ARRAY_SIZE(pcm_fallbacks); i++) {
+		if (pcm_fallbacks[i].rate == (unsigned int)pcm_rate)
+			continue;
+		cfg[ncfg++] = pcm_fallbacks[i];
+	}
+
+	if (snom >= 0)
+		order[ncard++] = snom;
+	for (c = 0; c < 8 && ncard < (int)ARRAY_SIZE(order); c++)
+		if (c != snom)
+			order[ncard++] = c;
+
+	for (c = 0; c < ncard; c++) {
 		snprintf(path, sizeof(path), "/dev/snd/pcmC%dD0%c",
-			 i, capture ? 'c' : 'p');
-		fd = open(path, O_RDWR);
-		if (fd >= 0)
-			break;
+			 order[c], capture ? 'c' : 'p');
+		for (k = 0; k < ncfg; k++) {
+			int fd = open(path, O_RDWR | O_CLOEXEC);
+
+			if (fd < 0)
+				break;
+			if (hal_pcm_config(fd, cfg[k].rate, cfg[k].channels) == 0)
+				return fd;
+			close(fd);
+		}
 	}
-	if (fd < 0)
-		return -1;
-	if (hal_pcm_config(fd, pcm_rate) < 0) {
-		close(fd);
-		return -1;
-	}
-	return fd;
+	return -1;
 }
 
 static int ensure_playback(void)

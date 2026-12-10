@@ -1,0 +1,87 @@
+name: build-release
+
+on:
+  push:
+    branches: [ master, main ]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-hal-libs
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-linux-gnueabi libc6-dev-armel-cross
+
+      - name: Build and test on the host
+        run: |
+          make clean
+          make
+          make test
+          make abi-check
+
+      - name: Cross-build for the phones
+        run: |
+          make clean
+          make CC=arm-linux-gnueabi-gcc
+          tests/check-glibc.sh libhalaudio.so libamxr.so
+
+      - name: Compute release version
+        id: version
+        run: |
+          git fetch --tags --force
+          last=$(git tag -l 'dev-*' | sed 's/^dev-//' | sort -n | tail -1)
+          echo "version=dev-$(( ${last:-0} + 1 ))" >> "$GITHUB_OUTPUT"
+
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          pkg="dist/snom-hal-libs-$VERSION"
+          mkdir -p "$pkg/include" "$pkg/tests"
+          install -m 755 libhalaudio.so libamxr.so "$pkg/"
+          install -m 644 README.md LICENSE "$pkg/"
+          install -m 644 include/snom_hal_abi.h "$pkg/include/"
+          install -m 755 tests/model-matrix.sh tests/check-glibc.sh "$pkg/tests/"
+          {
+            echo "version: $VERSION"
+            echo "commit: $GITHUB_SHA"
+            echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "symbols:"
+            readelf --version-info libhalaudio.so libamxr.so |
+              sed -n 's/.*Name: \(GLIBC_[0-9.]*\).*/\1/p' | sort -u |
+              sed 's/^/  /'
+          } > "$pkg/RELEASE"
+          tar -C dist -czf "dist/snom-hal-libs-$VERSION.tar.gz" "snom-hal-libs-$VERSION"
+          sha256sum "dist/snom-hal-libs-$VERSION.tar.gz" > "dist/snom-hal-libs-$VERSION.tar.gz.sha256"
+
+      - name: Tag and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag "$VERSION"
+          git push origin "$VERSION"
+          gh release create "$VERSION" \
+            "dist/snom-hal-libs-$VERSION.tar.gz" \
+            "dist/snom-hal-libs-$VERSION.tar.gz.sha256" \
+            --title "$VERSION" \
+            --notes "Automated build of \`$GITHUB_SHA\`.
+
+          ARM EABI5 \`libhalaudio.so\` and \`libamxr.so\` for the D375, D385 and D785.
+          Symbol versions checked against the phones' glibc 2.19."
