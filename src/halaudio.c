@@ -60,32 +60,68 @@ static void mask_set(struct snd_mask *m, unsigned int v)
 	m->bits[v / 32] |= 1u << (v % 32);
 }
 
+static void params_any(struct snd_pcm_hw_params *p)
+{
+	unsigned int i;
+
+	memset(p, 0, sizeof(*p));
+	for (i = 0; i < ARRAY_SIZE(p->masks); i++)
+		memset(&p->masks[i], 0xff, sizeof(p->masks[i]));
+	for (i = 0; i < ARRAY_SIZE(p->intervals); i++) {
+		p->intervals[i].min = 0;
+		p->intervals[i].max = ~0u;
+	}
+}
+
+static void params_fixed(struct snd_pcm_hw_params *p, unsigned int rate)
+{
+	memset(&HS_MASK(*p, SNDRV_PCM_HW_PARAM_ACCESS), 0,
+	       sizeof(HS_MASK(*p, SNDRV_PCM_HW_PARAM_ACCESS)));
+	mask_set(&HS_MASK(*p, SNDRV_PCM_HW_PARAM_ACCESS),
+		 SNDRV_PCM_ACCESS_RW_INTERLEAVED);
+
+	memset(&HS_MASK(*p, SNDRV_PCM_HW_PARAM_FORMAT), 0,
+	       sizeof(HS_MASK(*p, SNDRV_PCM_HW_PARAM_FORMAT)));
+	mask_set(&HS_MASK(*p, SNDRV_PCM_HW_PARAM_FORMAT),
+		 SNDRV_PCM_FORMAT_S16_LE);
+
+	memset(&HS_MASK(*p, SNDRV_PCM_HW_PARAM_SUBFORMAT), 0,
+	       sizeof(HS_MASK(*p, SNDRV_PCM_HW_PARAM_SUBFORMAT)));
+	mask_set(&HS_MASK(*p, SNDRV_PCM_HW_PARAM_SUBFORMAT),
+		 SNDRV_PCM_SUBFORMAT_STD);
+
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_RATE).min = rate;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_RATE).max = rate;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_RATE).integer = 1;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_RATE).empty = 0;
+
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_CHANNELS).min = 1;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_CHANNELS).max = 1;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_CHANNELS).integer = 1;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_CHANNELS).empty = 0;
+
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_PERIOD_TIME).min = 5000;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_PERIOD_TIME).max = 50000;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_PERIOD_TIME).integer = 1;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_PERIOD_TIME).empty = 0;
+
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_BUFFER_TIME).min = 20000;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_BUFFER_TIME).max = 500000;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_BUFFER_TIME).integer = 1;
+	HS_INTERVAL(*p, SNDRV_PCM_HW_PARAM_BUFFER_TIME).empty = 0;
+}
+
 static int hal_pcm_config(int fd, unsigned int rate)
 {
 	struct snd_pcm_hw_params p;
 	struct snd_pcm_sw_params sw;
 	int ret;
 
-	memset(&p, 0, sizeof(p));
-	mask_set(&HS_MASK(p, SNDRV_PCM_HW_PARAM_ACCESS),
-		 SNDRV_PCM_ACCESS_RW_INTERLEAVED);
-	mask_set(&HS_MASK(p, SNDRV_PCM_HW_PARAM_FORMAT),
-		 SNDRV_PCM_FORMAT_S16_LE);
-	mask_set(&HS_MASK(p, SNDRV_PCM_HW_PARAM_SUBFORMAT),
-		 SNDRV_PCM_SUBFORMAT_STD);
-
-	HS_INTERVAL(p, SNDRV_PCM_HW_PARAM_RATE).min = rate;
-	HS_INTERVAL(p, SNDRV_PCM_HW_PARAM_RATE).max = rate;
-	HS_INTERVAL(p, SNDRV_PCM_HW_PARAM_RATE).integer = 1;
-	HS_INTERVAL(p, SNDRV_PCM_HW_PARAM_CHANNELS).min = 1;
-	HS_INTERVAL(p, SNDRV_PCM_HW_PARAM_CHANNELS).max = 1;
-	HS_INTERVAL(p, SNDRV_PCM_HW_PARAM_CHANNELS).integer = 1;
-	HS_INTERVAL(p, SNDRV_PCM_HW_PARAM_PERIOD_TIME).min = 5000;
-	HS_INTERVAL(p, SNDRV_PCM_HW_PARAM_PERIOD_TIME).max = 50000;
-	HS_INTERVAL(p, SNDRV_PCM_HW_PARAM_PERIOD_TIME).integer = 1;
-	HS_INTERVAL(p, SNDRV_PCM_HW_PARAM_BUFFER_TIME).min = 20000;
-	HS_INTERVAL(p, SNDRV_PCM_HW_PARAM_BUFFER_TIME).max = 500000;
-	HS_INTERVAL(p, SNDRV_PCM_HW_PARAM_BUFFER_TIME).integer = 1;
+	params_any(&p);
+	ret = ioctl(fd, SNDRV_PCM_IOCTL_HW_REFINE, &p);
+	if (ret < 0)
+		return -1;
+	params_fixed(&p, rate);
 
 	ret = ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &p);
 	if (ret < 0)
